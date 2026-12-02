@@ -140,6 +140,6 @@ final class BlockLimitTest extends WafTestCase
     public function testApiVersionAnnouncesNewMethods(): void
     {
         self::assertGreaterThanOrEqual(2, WafControl::API);
-        self::assertSame('2.2.0', LightweightWaf::VERSION);
+        self::assertTrue(version_compare(LightweightWaf::VERSION, '2.2.0', '>='));
     }
 }

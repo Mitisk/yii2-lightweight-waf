@@ -15,7 +15,7 @@ namespace Mitisk\Waf;
  */
 class LightweightWaf
 {
-    public const VERSION = '2.2.0';
+    public const VERSION = '2.3.0';
 
     /** Конфиг текущего запроса; null — run() не вызывался (консоль, WAF не подключён в index.php). */
     private static ?Config $config = null;
@@ -36,6 +36,8 @@ class LightweightWaf
      * - allowIps (array, optional): Белый список IP/CIDR — не проверяются и не блокируются
      * - blockDuration (int, optional): Время блокировки в секундах (по умолчанию 86400)
      * - permanentBlock (bool, optional): Блокировать навсегда (по умолчанию false)
+     * - notFoundThreshold (int, optional): Порог разных путей с ответом 404 (по умолчанию 0 — выключено)
+     * - notFoundWindow (int, optional): Окно учёта 404 в секундах (по умолчанию 60)
      * - trustedHeaders (array, optional): Заголовки для определения IP за прокси
      * - trustedProxies (array, optional): IP или CIDR доверенных прокси, от которых принимаются trustedHeaders
      * - captchaMaxAttempts (int, optional): Максимум неудач каптчи в окне (по умолчанию 5)
@@ -53,7 +55,8 @@ class LightweightWaf
 
         try {
             self::$config = Config::load($config);
-            $response = (new Firewall(self::$config))->handle($_SERVER, $_POST);
+            $firewall = new Firewall(self::$config);
+            $response = $firewall->handle($_SERVER, $_POST);
         } catch (\Throwable $e) {
             // Ошибка самого WAF не должна ронять сайт: пропускаем запрос в приложение
             @error_log('[LightweightWaf] ' . $e::class . ': ' . $e->getMessage());
@@ -63,6 +66,20 @@ class LightweightWaf
         if ($response !== null) {
             $response->send();
             exit;
+        }
+
+        if (self::$config->enabled && self::$config->notFoundThreshold > 0) {
+            $server = $_SERVER;
+            register_shutdown_function(static function () use ($firewall, $server): void {
+                if (http_response_code() !== 404) {
+                    return;
+                }
+                try {
+                    $firewall->recordNotFound($server);
+                } catch (\Throwable $e) {
+                    @error_log('[LightweightWaf] ' . $e::class . ': ' . $e->getMessage());
+                }
+            });
         }
     }
 

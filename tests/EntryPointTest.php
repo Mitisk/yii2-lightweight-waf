@@ -39,6 +39,30 @@ final class EntryPointTest extends WafTestCase
         self::assertStringEndsWith('waf_blocks', $output);
     }
 
+    public function testDistinctApplication404sBlockTheNextRequest(): void
+    {
+        $config = "['runtimePath' => \$argv[2], 'notFoundThreshold' => 3]";
+        $notFound = "http_response_code(404); echo 'APP 404';";
+
+        self::assertSame('APP 404', $this->runIndex('/missing-1', $config, $notFound));
+        self::assertSame('APP 404', $this->runIndex('/missing-1?page=2', $config, $notFound));
+        self::assertSame('APP', $this->runIndex('/existing', $config));
+        self::assertSame('APP 404', $this->runIndex('/missing-2', $config, $notFound));
+        self::assertSame('APP 404', $this->runIndex('/missing-3', $config, $notFound));
+        self::assertSame('not_found', $this->storage()->findBlock(self::IP, time())['reason'] ?? null);
+        self::assertStringContainsString('Доступ временно ограничен', $this->runIndex('/', $config));
+    }
+
+    public function testNotFoundBlockingIsDisabledByDefault(): void
+    {
+        for ($i = 1; $i <= 5; $i++) {
+            $this->runIndex('/missing-' . $i, null, 'http_response_code(404);');
+        }
+
+        self::assertSame('APP', $this->runIndex('/'));
+        self::assertDirectoryDoesNotExist($this->storage()->dir);
+    }
+
     private function runIndex(string $uri, ?string $config = null, string $app = "echo 'APP';"): string
     {
         $config ??= "['runtimePath' => \$argv[2]]";

@@ -5,7 +5,7 @@ declare(strict_types=1);
 namespace Mitisk\Waf;
 
 /**
- * Файловое хранилище WAF в папке <runtime>/waf_blocks: блокировки, счётчики каптчи, журнал,
+ * Файловое хранилище WAF в папке <runtime>/waf_blocks: блокировки, счётчики каптчи и 404, журнал,
  * настройки панели управления.
  *
  * Файлы с данными — «JSON под замком»: первая строка — PHP-код, который отвечает 404 и завершает
@@ -19,6 +19,8 @@ final class Storage
 
     private const BLOCK_PREFIX = 'block_';
     private const CAPTCHA_PREFIX = 'captcha_';
+    private const NOT_FOUND_PREFIX = 'not_found_';
+    private const NOT_FOUND_LOCK = 'not_found.lock';
     private const SETTINGS_FILE = 'settings.php';
     private const EVENTS_FILE = 'events.php';
     private const EVENTS_OLD_FILE = 'events.1.php';
@@ -269,6 +271,63 @@ final class Storage
         @unlink($this->captchaFile($key));
     }
 
+    /**
+     * Учитывает очередной путь и при достижении порога ставит блокировку. В режиме наблюдения
+     * только сбрасывает счётчик. Возвращает true, если достигнут порог и можно записать событие.
+     *
+     * @param array{key: string, ip: string, at: int, until: int, uri: string, ua: string, reason: string} $block
+     */
+    public function recordNotFound(array $block, string $path, int $threshold, int $window, bool $observeOnly): bool
+    {
+        return $this->withNotFoundLock(function () use ($block, $path, $threshold, $window, $observeOnly): bool {
+            $now = $block['at'];
+            $key = $block['key'];
+            $file = $this->path(self::NOT_FOUND_PREFIX . md5($key) . '.php');
+            $state = $this->readGuarded($file);
+            if (($state['expires'] ?? 0) <= $now) {
+                $state = ['expires' => $now + $window, 'paths' => []];
+            }
+
+            $hash = hash('sha256', $path);
+            if (isset($state['paths'][$hash])) {
+                return false;
+            }
+            $state['paths'][$hash] = true;
+            if (count($state['paths']) < $threshold) {
+                $this->writeGuarded($file, $state);
+                return false;
+            }
+
+            if (!$observeOnly && ($this->findBlock($key, $now) !== null || !$this->saveBlock($block))) {
+                return false;
+            }
+            @unlink($file);
+
+            return true;
+        });
+    }
+
+    /**
+     * Общий замок для обновления счётчиков 404 и их уборки. Файл замка не удаляется.
+     *
+     * @param callable(): bool $operation
+     */
+    private function withNotFoundLock(callable $operation): bool
+    {
+        if (!$this->ensureDir()) {
+            return false;
+        }
+        $lock = @fopen($this->path(self::NOT_FOUND_LOCK), 'c');
+        if ($lock === false) {
+            return false;
+        }
+        try {
+            return @flock($lock, LOCK_EX) && $operation();
+        } finally {
+            fclose($lock);
+        }
+    }
+
     // ─── Журнал ──────────────────────────────────────────────────
 
     /**
@@ -366,7 +425,7 @@ final class Storage
     // ─── Обслуживание ────────────────────────────────────────────
 
     /**
-     * Уборка не чаще раза в час: истёкшие блокировки, старые счётчики каптчи, файлы прежнего
+     * Уборка не чаще раза в час: истёкшие блокировки, старые счётчики 404 и каптчи, файлы прежнего
      * формата. true — уборка выполнена в этот вызов.
      */
     public function cleanup(int $now): bool
@@ -400,6 +459,18 @@ final class Storage
             if ((int) @filemtime($file) < $stale) {
                 @unlink($file);
             }
+        }
+
+        if (is_file($this->path(self::NOT_FOUND_LOCK))) {
+            $this->withNotFoundLock(function () use ($now): bool {
+                foreach ($this->files(self::NOT_FOUND_PREFIX, '.php') as $file) {
+                    if (($this->readGuarded($file)['expires'] ?? 0) <= $now) {
+                        @unlink($file);
+                    }
+                }
+
+                return true;
+            });
         }
 
         return true;

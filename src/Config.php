@@ -52,6 +52,8 @@ final class Config
         'permanentBlock',
         'blockDuration',
         'maxBlocks',
+        'notFoundThreshold',
+        'notFoundWindow',
         'disabledPatterns',
         'extraPatterns',
         'allowIps',
@@ -67,6 +69,8 @@ final class Config
     public const MIN_PATTERN_LENGTH = 3;
 
     public const MIN_BLOCK_DURATION = 60;
+    public const MAX_NOT_FOUND_THRESHOLD = 100;
+    public const MAX_NOT_FOUND_WINDOW = 86400;
 
     /** Папка хранилища: <runtimePath>/waf_blocks. */
     public string $storageDir = '';
@@ -85,6 +89,12 @@ final class Config
      * (ручные остаются). 0 — без потолка: при бессрочной блокировке список будет только расти.
      */
     public int $maxBlocks = 2000;
+
+    /** Сколько разных путей с ответом 404 приводит к блокировке. 0 — выключено. */
+    public int $notFoundThreshold = 0;
+
+    /** Окно учёта 404 в секундах с первого попадания. */
+    public int $notFoundWindow = 60;
 
     /** @var string[] Базовый список: встроенный или badPatterns из кода */
     public array $basePatterns = self::DEFAULT_PATTERNS;
@@ -234,6 +244,12 @@ final class Config
         }
         if (isset($values['maxBlocks'])) {
             $this->maxBlocks = max(0, (int) $values['maxBlocks']);
+        }
+        if (isset($values['notFoundThreshold'])) {
+            $this->notFoundThreshold = min(self::MAX_NOT_FOUND_THRESHOLD, max(0, (int) $values['notFoundThreshold']));
+        }
+        if (isset($values['notFoundWindow'])) {
+            $this->notFoundWindow = min(self::MAX_NOT_FOUND_WINDOW, max(1, (int) $values['notFoundWindow']));
         }
         if (isset($values['captchaMaxAttempts'])) {
             $this->captchaMaxAttempts = max(1, (int) $values['captchaMaxAttempts']);

@@ -266,6 +266,8 @@ final class WafControl
 
         $ranges = [
             'blockDuration' => [Config::MIN_BLOCK_DURATION, self::MAX_BLOCK_DURATION, 'Срок блокировки — от 60 секунд до 10 лет.'],
+            'notFoundThreshold' => [0, Config::MAX_NOT_FOUND_THRESHOLD, 'Порог ответов 404 — от 0 до 100.'],
+            'notFoundWindow' => [1, Config::MAX_NOT_FOUND_WINDOW, 'Окно учёта 404 — от 1 секунды до суток.'],
             'captchaMaxAttempts' => [1, 100, 'Число попыток каптчи — от 1 до 100.'],
             'captchaWindow' => [60, 86400, 'Окно попыток каптчи — от 60 секунд до суток.'],
         ];

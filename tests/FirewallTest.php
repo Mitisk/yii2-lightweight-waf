@@ -235,6 +235,50 @@ final class FirewallTest extends WafTestCase
         $this->assertBlocked($this->request('/', $config), 'Блокировка на 7 дней пережила уборку на третий день');
     }
 
+    public function testNotFoundCountsExpireAndAreIsolatedByAddress(): void
+    {
+        $config = ['notFoundThreshold' => 2, 'notFoundWindow' => 60, 'blockDuration' => 300];
+        $firewall = $this->firewall($config);
+        $client = ['REMOTE_ADDR' => self::IP];
+        $firewall->recordNotFound($client + ['REQUEST_URI' => '/missing-1']);
+        $firewall->recordNotFound(['REMOTE_ADDR' => '203.0.113.8', 'REQUEST_URI' => '/missing-2']);
+
+        $this->now += 60;
+        $firewall->recordNotFound($client + ['REQUEST_URI' => '/missing-2']);
+        self::assertSame([], $this->storage()->allBlocks($this->now));
+
+        $this->storage()->cleanup($this->now);
+        self::assertCount(1, glob($this->storage()->dir . '/not_found_*.php'));
+        $firewall->recordNotFound($client + ['REQUEST_URI' => '/missing-3']);
+        self::assertSame($this->now + 300, $this->storage()->findBlock(self::IP, $this->now)['until'] ?? null);
+        self::assertSame('ban', $this->storage()->events()[0]['action']);
+        self::assertSame('not_found', $this->storage()->events()[0]['reason']);
+    }
+
+    public function testNotFoundObservationRespectsExemptionsAndOnlyLogs(): void
+    {
+        $this->reverseDns['66.249.66.1'] = 'crawl-66-249-66-1.googlebot.com';
+        $this->forwardDns['crawl-66-249-66-1.googlebot.com'] = ['66.249.66.1'];
+        $firewall = $this->firewall([
+            'notFoundThreshold' => 2,
+            'observeOnly' => true,
+            'allowIps' => ['203.0.113.0/24'],
+        ]);
+        foreach (['/missing-1', '/missing-2'] as $path) {
+            $request = ['REQUEST_URI' => $path];
+            $firewall->recordNotFound($request + ['REMOTE_ADDR' => '203.0.113.8']);
+            $firewall->recordNotFound($request + ['REMOTE_ADDR' => self::IP, 'HTTP_SEC_FETCH_SITE' => 'cross-site']);
+            $firewall->recordNotFound($request + ['REMOTE_ADDR' => '66.249.66.1', 'HTTP_USER_AGENT' => 'Googlebot/2.1']);
+            $firewall->recordNotFound($request + ['REMOTE_ADDR' => self::IP]);
+        }
+
+        self::assertSame([], $this->storage()->allBlocks($this->now));
+        $events = $this->storage()->events();
+        self::assertCount(1, $events);
+        self::assertSame('observe', $events[0]['action']);
+        self::assertSame('not_found', $events[0]['reason']);
+    }
+
     public function testCleanupRemovesExpiredBansOfVisitorsWhoNeverReturned(): void
     {
         $this->request('/wp-login.php');

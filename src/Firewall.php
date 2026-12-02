@@ -101,25 +101,76 @@ final class Firewall
             return Response::notFound();
         }
 
-        $block = [
-            'key' => $key,
-            'ip' => $ip,
-            'at' => $now,
-            'until' => $config->permanentBlock ? 0 : $now + $config->blockDuration,
-            'uri' => self::cut($uri, self::URI_LOG_LENGTH),
-            'pattern' => $pattern,
-            'ua' => self::cut($userAgent, self::UA_LOG_LENGTH),
-            'reason' => 'pattern',
-        ];
+        $block = $this->automaticBlock($key, $now, $event, 'pattern') + ['pattern' => $pattern];
         $this->storage->saveBlock($block);
+        $this->logBan($now, $event);
+
+        return $this->blocked($block, $ip, $key, $uri, $server, $post, $now);
+    }
+
+    /**
+     * Учитывает ответ 404, который отправило приложение после проверки WAF.
+     *
+     * @param array<string, mixed> $server $_SERVER
+     */
+    public function recordNotFound(array $server): void
+    {
+        $config = $this->config;
+        if (!$config->enabled || $config->notFoundThreshold === 0) {
+            return;
+        }
+
+        $ip = IpTools::clientIp($server, $config->trustedHeaders, $config->trustedProxies);
+        $userAgent = (string) ($server['HTTP_USER_AGENT'] ?? '');
+        if (IpTools::inList($ip, $config->allowIps)
+            || ($config->skipCrossSite && strtolower((string) ($server['HTTP_SEC_FETCH_SITE'] ?? '')) === 'cross-site')
+            || ($config->verifyBots && $this->bots->isVerified($ip, $userAgent))
+        ) {
+            return;
+        }
+
+        $now = ($this->clock)();
+        $uri = (string) ($server['REQUEST_URI'] ?? '/');
+        $path = explode('?', $uri, 2)[0];
+        $event = ['ip' => $ip, 'uri' => $uri, 'ua' => $userAgent, 'reason' => 'not_found'];
+        $block = $this->automaticBlock(IpTools::banKey($ip), $now, $event, 'not_found');
+        if (!$this->storage->recordNotFound($block, $path, $config->notFoundThreshold, $config->notFoundWindow, $config->observeOnly)) {
+            return;
+        }
+
+        if ($config->observeOnly) {
+            $this->log($now, 'observe', $event);
+        } else {
+            $this->logBan($now, $event);
+        }
+    }
+
+    /**
+     * @param array{ip: string, uri: string, ua: string} $event
+     * @return array{key: string, ip: string, at: int, until: int, uri: string, ua: string, reason: string}
+     */
+    private function automaticBlock(string $key, int $now, array $event, string $reason): array
+    {
+        return [
+            'key' => $key,
+            'ip' => $event['ip'],
+            'at' => $now,
+            'until' => $this->config->permanentBlock ? 0 : $now + $this->config->blockDuration,
+            'uri' => self::cut($event['uri'], self::URI_LOG_LENGTH),
+            'ua' => self::cut($event['ua'], self::UA_LOG_LENGTH),
+            'reason' => $reason,
+        ];
+    }
+
+    /** @param array<string, mixed> $event */
+    private function logBan(int $now, array $event): void
+    {
         $this->log($now, 'ban', $event);
         // Потолок списка: без него бессрочные блокировки копятся без конца
-        $trimmed = $this->storage->trimBlocks($config->maxBlocks, $now);
+        $trimmed = $this->storage->trimBlocks($this->config->maxBlocks, $now);
         if ($trimmed > 0) {
             $this->log($now, 'trim', ['note' => 'удалено старых блокировок: ' . $trimmed]);
         }
-
-        return $this->blocked($block, $ip, $key, $uri, $server, $post, $now);
     }
 
     /**
