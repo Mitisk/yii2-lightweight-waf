@@ -277,6 +277,7 @@ final class FirewallTest extends WafTestCase
         self::assertCount(1, $events);
         self::assertSame('observe', $events[0]['action']);
         self::assertSame('not_found', $events[0]['reason']);
+        self::assertSame(['/missing-1', '/missing-2'], $events[0]['not_found']['paths']);
     }
 
     public function testCleanupRemovesExpiredBansOfVisitorsWhoNeverReturned(): void

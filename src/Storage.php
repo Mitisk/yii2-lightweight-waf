@@ -21,6 +21,8 @@ final class Storage
     private const CAPTCHA_PREFIX = 'captcha_';
     private const NOT_FOUND_PREFIX = 'not_found_';
     private const NOT_FOUND_LOCK = 'not_found.lock';
+    private const NOT_FOUND_PATH_LIMIT = 10;
+    private const NOT_FOUND_PATH_LENGTH = 300;
     private const SETTINGS_FILE = 'settings.php';
     private const EVENTS_FILE = 'events.php';
     private const EVENTS_OLD_FILE = 'events.1.php';
@@ -273,56 +275,65 @@ final class Storage
 
     /**
      * Учитывает очередной путь и при достижении порога ставит блокировку. В режиме наблюдения
-     * только сбрасывает счётчик. Возвращает true, если достигнут порог и можно записать событие.
+     * только сбрасывает счётчик. При срабатывании возвращает данные для записи в журнал.
      *
      * @param array{key: string, ip: string, at: int, until: int, uri: string, ua: string, reason: string} $block
+     * @return array{count: int, window: int, paths: string[]}|null
      */
-    public function recordNotFound(array $block, string $path, int $threshold, int $window, bool $observeOnly): bool
+    public function recordNotFound(array $block, string $path, int $threshold, int $window, bool $observeOnly): ?array
     {
-        return $this->withNotFoundLock(function () use ($block, $path, $threshold, $window, $observeOnly): bool {
+        return $this->withNotFoundLock(function () use ($block, $path, $threshold, $window, $observeOnly): ?array {
             $now = $block['at'];
             $key = $block['key'];
             $file = $this->path(self::NOT_FOUND_PREFIX . md5($key) . '.php');
             $state = $this->readGuarded($file);
             if (($state['expires'] ?? 0) <= $now) {
-                $state = ['expires' => $now + $window, 'paths' => []];
+                $state = ['expires' => $now + $window, 'window' => $window, 'paths' => [], 'samples' => []];
             }
 
             $hash = hash('sha256', $path);
             if (isset($state['paths'][$hash])) {
-                return false;
+                return null;
             }
             $state['paths'][$hash] = true;
-            if (count($state['paths']) < $threshold) {
+            $samples = $state['samples'] ?? [];
+            $samples[] = substr($path, 0, self::NOT_FOUND_PATH_LENGTH);
+            $state['samples'] = array_slice($samples, -self::NOT_FOUND_PATH_LIMIT);
+            $count = count($state['paths']);
+            if ($count < $threshold) {
                 $this->writeGuarded($file, $state);
-                return false;
+                return null;
             }
 
+            $details = ['count' => $count, 'window' => $state['window'] ?? $window, 'paths' => $state['samples']];
+            $block['not_found'] = $details;
             if (!$observeOnly && ($this->findBlock($key, $now) !== null || !$this->saveBlock($block))) {
-                return false;
+                return null;
             }
             @unlink($file);
 
-            return true;
+            return $details;
         });
     }
 
     /**
      * Общий замок для обновления счётчиков 404 и их уборки. Файл замка не удаляется.
      *
-     * @param callable(): bool $operation
+     * @template T
+     * @param callable(): T $operation
+     * @return T|null
      */
-    private function withNotFoundLock(callable $operation): bool
+    private function withNotFoundLock(callable $operation): mixed
     {
         if (!$this->ensureDir()) {
-            return false;
+            return null;
         }
         $lock = @fopen($this->path(self::NOT_FOUND_LOCK), 'c');
         if ($lock === false) {
-            return false;
+            return null;
         }
         try {
-            return @flock($lock, LOCK_EX) && $operation();
+            return @flock($lock, LOCK_EX) ? $operation() : null;
         } finally {
             fclose($lock);
         }
@@ -462,14 +473,12 @@ final class Storage
         }
 
         if (is_file($this->path(self::NOT_FOUND_LOCK))) {
-            $this->withNotFoundLock(function () use ($now): bool {
+            $this->withNotFoundLock(function () use ($now): void {
                 foreach ($this->files(self::NOT_FOUND_PREFIX, '.php') as $file) {
                     if (($this->readGuarded($file)['expires'] ?? 0) <= $now) {
                         @unlink($file);
                     }
                 }
-
-                return true;
             });
         }
 

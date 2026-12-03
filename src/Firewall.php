@@ -132,12 +132,14 @@ final class Firewall
         $now = ($this->clock)();
         $uri = (string) ($server['REQUEST_URI'] ?? '/');
         $path = explode('?', $uri, 2)[0];
-        $event = ['ip' => $ip, 'uri' => $uri, 'ua' => $userAgent, 'reason' => 'not_found'];
+        $event = ['ip' => $ip, 'uri' => $path, 'ua' => $userAgent, 'reason' => 'not_found'];
         $block = $this->automaticBlock(IpTools::banKey($ip), $now, $event, 'not_found');
-        if (!$this->storage->recordNotFound($block, $path, $config->notFoundThreshold, $config->notFoundWindow, $config->observeOnly)) {
+        $details = $this->storage->recordNotFound($block, $path, $config->notFoundThreshold, $config->notFoundWindow, $config->observeOnly);
+        if ($details === null) {
             return;
         }
 
+        $event['not_found'] = $details;
         if ($config->observeOnly) {
             $this->log($now, 'observe', $event);
         } else {
